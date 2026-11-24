@@ -350,7 +350,7 @@ pytest -q
 
 They run **offline**: a deterministic fake embedder and an in-memory store replace Gemini and PostgreSQL. One integration test runs a real insert/search/replace round trip against PostgreSQL when `POSTGRES_URL` is reachable, and is skipped otherwise.
 
-### Manual end-to-end checks
+### Manual checks against the real services
 
 Beyond the automated tests, everything in this README was run against the real Gemini API and the Docker database:
 
