@@ -12,7 +12,7 @@ import argparse
 import sys
 import textwrap
 
-from docindex.chunkers import DEFAULT_CHUNK_SIZE, DEFAULT_OVERLAP, STRATEGIES
+from docindex.chunkers import DEFAULT_CHUNK_SIZE, MAX_CHUNK_SIZE, STRATEGIES, default_overlap
 from docindex.cli_support import run_cli, setup_console
 
 
@@ -24,11 +24,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--strategy", required=True, choices=STRATEGIES, help="Chunking strategy.")
     parser.add_argument(
         "--chunk-size", type=int, default=DEFAULT_CHUNK_SIZE,
-        help=f"Max characters per chunk (all strategies). Default: {DEFAULT_CHUNK_SIZE}.",
+        help=f"Max characters per chunk (all strategies), 50 to {MAX_CHUNK_SIZE}. Default: {DEFAULT_CHUNK_SIZE}.",
     )
     parser.add_argument(
         "--overlap", type=int, default=None,
-        help=f"Characters shared between consecutive chunks ('fixed' only). Default: {DEFAULT_OVERLAP}.",
+        help="Characters shared between consecutive chunks ('fixed' only), at most half of "
+             "--chunk-size. Default: 20%% of --chunk-size (200 for 1000).",
     )
     parser.add_argument("--force", action="store_true", help="Re-index even if the document is unchanged.")
     parser.add_argument(
@@ -46,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     def run() -> int:
         if args.overlap is not None and args.strategy != "fixed":
             print("Note: --overlap only applies to the 'fixed' strategy and is ignored.", file=sys.stderr)
-        overlap = DEFAULT_OVERLAP if args.overlap is None else args.overlap
+        overlap = default_overlap(args.chunk_size) if args.overlap is None else args.overlap
 
         if args.dry_run:
             return _dry_run(args.file, args.strategy, args.chunk_size, overlap)

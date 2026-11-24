@@ -191,27 +191,39 @@ def _extract_docx(path: Path) -> str:
 
 
 def _table_to_text(rows: list[list[str]]) -> str:
-    """Render table rows as self-describing sentences.
+    """Render table rows as self-describing sentences, so each row makes sense after chunking.
 
-    With a header row, each data row becomes "Business - Monthly price: 49 USD; Users: Up to 25."
-    so every row still makes sense on its own after chunking. Rows that don't match the
-    header width fall back to "a | b | c".
+    * 2 columns: treated as key/value pairs ("Email: j@x.com."). This also reads well
+      when the first row is a header ("Plan: Price.").
+    * 3+ columns with equal row widths: the first row is the header, and each data row
+      becomes "Business - Monthly price: 49 USD; Users: Up to 25."
+    * Anything else (irregular rows, single column): "a | b | c."
     """
-    header, body = rows[0], rows[1:]
-    lines = []
-    for row in body or [header]:
-        if body and len(row) == len(header) and len(row) > 1:
-            pairs = "; ".join(f"{h}: {v}" for h, v in zip(header[1:], row[1:]))
-            lines.append(f"{row[0]} - {pairs}.")
-        else:
-            lines.append(" | ".join(row) + ".")
-    return "\n".join(lines)
+    def sentence(text: str) -> str:
+        return text.rstrip(". ") + "."
+
+    widths = {len(row) for row in rows}
+    if widths == {2}:
+        return "\n".join(sentence(f"{key}: {value}") for key, value in rows)
+    if len(widths) == 1 and widths.pop() >= 3 and len(rows) > 1:
+        header = rows[0]
+        return "\n".join(
+            sentence(f"{row[0]} - " + "; ".join(f"{h}: {v}" for h, v in zip(header[1:], row[1:])))
+            for row in rows[1:]
+        )
+    return "\n".join(sentence(" | ".join(row)) for row in rows)
 
 
 # --------------------------------------------------------------------------- #
 # Cleaning
 # --------------------------------------------------------------------------- #
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# Invisible formatting characters that NFKC keeps: soft hyphen, zero-width space,
+# left-to-right / right-to-left marks and embeddings (common in Hebrew and Arabic
+# documents), word joiner, byte-order mark. They carry no meaning for search.
+# Zero-width (non-)joiners U+200C/U+200D are kept: they affect spelling in some scripts.
+_INVISIBLE = re.compile("[­​‎‏‪-‮⁠-⁤﻿]")
+_SOFT_HYPHEN_LINEBREAK = re.compile("­[ \t]*\n[ \t]*")
 _HYPHEN_LINEBREAK = re.compile(r"(\w)-\n(\w)")
 _PARAGRAPH_BREAK = re.compile(r"\n\s*\n")
 _SPACES = re.compile(r"[ \t ]+")
@@ -221,13 +233,19 @@ def clean_text(raw: str) -> str:
     """Normalize extracted text while keeping paragraph structure.
 
     * Unicode NFKC (turns PDF ligatures such as "ﬁ" into "fi", unifies spaces).
-    * Removes control characters (null bytes etc.).
+    * Removes control characters (null bytes etc.) and invisible formatting characters
+      (soft hyphens, zero-width spaces, RTL/LTR marks, byte-order marks).
     * Re-joins words hyphenated across a line break ("infor-\\nmation").
     * Joins lines inside a paragraph; keeps blank lines between paragraphs.
+
+    Trade-off: NFKC also flattens superscripts ("m²" becomes "m2"). Acceptable for
+    search, and needed for the ligature fix.
     """
     text = unicodedata.normalize("NFKC", raw)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = _CONTROL_CHARS.sub("", text)
+    text = _SOFT_HYPHEN_LINEBREAK.sub("", text)  # "infor­\nmation" -> "information"
+    text = _INVISIBLE.sub("", text)
     text = _HYPHEN_LINEBREAK.sub(r"\1\2", text)
 
     paragraphs = []

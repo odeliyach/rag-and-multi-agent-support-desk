@@ -26,6 +26,22 @@ def test_clean_text_whitespace_only_is_empty():
     assert clean_text(" \n\t\n \x00 ") == ""
 
 
+def test_clean_text_removes_invisible_characters():
+    assert clean_text("﻿hello​ wor‏ld") == "hello world"
+    assert clean_text("infor­mation and infor­\nmation") == "information and information"
+    assert clean_text("‏‎​﻿") == ""  # only invisible chars = no text
+
+
+def test_table_rendering_by_shape():
+    from docindex.extractors import _table_to_text
+
+    assert _table_to_text([["Name", "John"], ["Email", "j@x.com"]]) == "Name: John.\nEmail: j@x.com."
+    assert _table_to_text([["Plan", "Price", "Users"], ["Starter", "19 USD", "3"]]) == \
+        "Starter - Price: 19 USD; Users: 3."
+    assert _table_to_text([["Only"], ["column"]]) == "Only.\ncolumn."
+    assert _table_to_text([["a", "b", "c"], ["d", "e"]]) == "a | b | c.\nd | e."
+
+
 # ---- extraction ---------------------------------------------------------- #
 def test_extract_pdf_keeps_paragraph_breaks(sample_pdf):
     doc = extract_document(sample_pdf)
