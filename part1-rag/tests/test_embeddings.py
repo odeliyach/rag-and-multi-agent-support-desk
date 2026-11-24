@@ -64,6 +64,35 @@ def test_retries_on_rate_limit_then_succeeds(monkeypatch):
     assert len(embedder._client.models.calls) == 2
 
 
+def test_retry_delay_uses_server_hint_then_backoff():
+    from docindex.embeddings import retry_delay
+
+    hinted = api_error(429, "Quota exceeded")
+    hinted.details = {"error": {"details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo",
+                                             "retryDelay": "37s"}]}}
+    assert retry_delay(hinted, 0) == 38
+    plain = api_error(429, "Quota exceeded")
+    assert [retry_delay(plain, a) for a in range(5)] == [2, 4, 8, 16, 30]
+
+
+def test_daily_quota_is_not_retried(monkeypatch):
+    """Real error shape seen on the free tier: retrying for a minute cannot help."""
+    def daily_quota(n, contents, config):
+        err = api_error(429, "Embed content requests per day limit exceeded on Free Tier.")
+        err.details = {"error": {"details": [
+            {"@type": "type.googleapis.com/google.rpc.QuotaFailure",
+             "violations": [{"quotaId": "EmbedContentRequestsPerDayPerUserPerProjectPerModel-FreeTier"}]},
+            {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "49294s"},
+        ]}}
+        raise err
+
+    embedder = make_embedder(daily_quota, monkeypatch=monkeypatch)
+    with pytest.raises(EmbeddingError, match="1,000 embeddings per day") as info:
+        embedder.embed_documents(["a"])
+    assert "13.7 hours" in str(info.value)
+    assert len(embedder._client.models.calls) == 1  # no retries
+
+
 def test_gives_up_after_max_retries(monkeypatch):
     def always_429(n, contents, config):
         raise api_error(429, "Resource exhausted")

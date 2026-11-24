@@ -9,6 +9,7 @@ from typing import Callable, Protocol, Sequence
 
 from .chunkers import chunk_text, validate_chunk_params
 from .db import SearchResult, StoredDocument
+from .embeddings import BATCH_SIZE as EMBED_PROGRESS_STEP
 from .embeddings import Embedder
 from .errors import ConfigError, NoExtractableTextError, NoResultsError
 from .extractors import ExtractedDocument, extract_document
@@ -97,7 +98,11 @@ def index_file(
                            time.perf_counter() - started)
 
     log(f"  Embedding {len(chunks)} chunks with {embedder.model_name}...")
-    embeddings = embedder.embed_documents(chunks)
+    embeddings: list[list[float]] = []
+    for i in range(0, len(chunks), EMBED_PROGRESS_STEP):
+        embeddings.extend(embedder.embed_documents(chunks[i : i + EMBED_PROGRESS_STEP]))
+        if len(chunks) > EMBED_PROGRESS_STEP:  # progress only matters for large documents
+            log(f"    {len(embeddings)}/{len(chunks)} chunks embedded")
 
     replaced = store.replace_document(
         filename=document.filename,

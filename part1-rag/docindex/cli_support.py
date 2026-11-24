@@ -14,7 +14,8 @@ def setup_console(verbose: bool) -> None:
     """UTF-8 output on every platform (the Windows console defaults to cp1252) and logging."""
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="replace")
+            # line_buffering keeps progress lines in order with warnings, even when piped.
+            stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     logging.basicConfig(
         level=logging.DEBUG if verbose else logging.WARNING,
         format="%(levelname)s: %(message)s",

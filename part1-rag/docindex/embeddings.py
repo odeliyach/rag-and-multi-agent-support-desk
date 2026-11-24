@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import time
 from typing import Protocol, Sequence
 
@@ -19,9 +20,42 @@ log = logging.getLogger(__name__)
 
 #: Maximum number of texts sent in one embed request.
 BATCH_SIZE = 100
-#: Retries for transient failures (rate limit, server error, network).
-MAX_RETRIES = 4
+#: Retries for transient failures (rate limit, server error, network). With the backoff
+#: below (2, 4, 8, 16, 30 s) this waits about a minute in total, which covers the
+#: per-minute quotas of the Gemini free tier.
+MAX_RETRIES = 5
+MAX_RETRY_DELAY = 60
 _RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+# Google returns the suggested wait in the error details, e.g. "retryDelay": "37s".
+_RETRY_DELAY_HINT = re.compile(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s")
+
+
+def _error_text(exc: Exception) -> str:
+    return f"{getattr(exc, 'details', '')} {exc}"
+
+
+def retry_hint_seconds(exc: Exception) -> float | None:
+    """The server's suggested wait in seconds, if the error carries one."""
+    match = _RETRY_DELAY_HINT.search(_error_text(exc))
+    return float(match.group(1)) if match else None
+
+
+def is_long_quota_block(exc: Exception) -> bool:
+    """True for quota errors that waiting a minute cannot fix (e.g. the free tier's
+    1,000 embeddings per day). Retrying those only wastes the user's time."""
+    hint = retry_hint_seconds(exc)
+    return "PerDay" in _error_text(exc) or (hint is not None and hint > MAX_RETRY_DELAY)
+
+
+def retry_delay(exc: Exception, attempt: int) -> float:
+    """Seconds to wait before retry number ``attempt`` (0-based).
+
+    Uses the server's ``retryDelay`` hint when present, otherwise exponential backoff.
+    """
+    hint = retry_hint_seconds(exc)
+    if hint is not None:
+        return min(hint + 1, MAX_RETRY_DELAY)
+    return min(2 ** (attempt + 1), 30)
 
 
 class Embedder(Protocol):
@@ -89,11 +123,14 @@ class GeminiEmbedder:
             except Exception as exc:  # noqa: BLE001 - classified below
                 retryable, message = self._classify(exc)
                 if retryable and attempt < self.max_retries:
-                    delay = min(2**attempt, 30)
-                    log.warning("Embedding request failed (%s); retrying in %ss...", message, delay)
+                    delay = retry_delay(exc, attempt)
+                    log.warning("%s; waiting %.0fs before retry %d of %d...",
+                                message[0].upper() + message[1:], delay, attempt + 1, self.max_retries)
                     time.sleep(delay)
                     continue
-                raise EmbeddingError(f"Embedding failed: {message}") from None
+                if retryable:
+                    message += f", still failing after {self.max_retries} retries. Wait a minute and try again"
+                raise EmbeddingError(f"Embedding failed: {message}.") from None
         raise AssertionError("unreachable")  # pragma: no cover
 
     def _parse(self, response, expected: int) -> list[list[float]]:
@@ -120,15 +157,22 @@ class GeminiEmbedder:
             code = getattr(exc, "code", None)
             detail = self._redact(str(getattr(exc, "message", "") or exc))
             if code in (400, 401, 403) and ("API key" in detail or "API_KEY" in detail or code in (401, 403)):
-                return False, "the Gemini API rejected the API key. Check GEMINI_API_KEY in your .env file."
+                return False, "the Gemini API rejected the API key. Check GEMINI_API_KEY in your .env file"
+            if code == 429 and is_long_quota_block(exc):
+                hint = retry_hint_seconds(exc)
+                when = f" It resets in about {hint / 3600:.1f} hours." if hint else ""
+                return False, (
+                    "the Gemini API quota for this key is used up (the free tier allows "
+                    f"1,000 embeddings per day).{when} Try again later, or enable billing for the key"
+                )
             if code == 429:
-                return True, "rate limit or quota exceeded (HTTP 429). Wait a minute and try again."
-            return code in _RETRYABLE_STATUS, f"Gemini API error {code}: {detail[:300]}"
+                return True, "Gemini rate limit or quota reached (HTTP 429)"
+            return code in _RETRYABLE_STATUS, f"Gemini API error {code}: {detail[:300].rstrip('.')}"
 
         # Network-level failures (DNS, connection refused, timeouts) from httpx.
         name = type(exc).__name__
         if any(k in name for k in ("Connect", "Timeout", "Network", "Transport")):
-            return True, f"network error while calling the Gemini API ({name})."
+            return True, f"network error while calling the Gemini API ({name})"
         return False, f"{name}: {self._redact(str(exc))[:300]}"
 
     def _redact(self, text: str) -> str:
