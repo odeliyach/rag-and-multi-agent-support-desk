@@ -1,4 +1,5 @@
 # Document Retrieval and Multi-Agent Support Desk
+
 | Part | Folder | Description |
 |------|--------|-------------|
 | 1 | [`part1-rag/`](part1-rag/README.md) | Document indexing & semantic search: PDF/DOCX → chunks → Gemini embeddings → PostgreSQL + pgvector |

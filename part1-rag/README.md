@@ -1,4 +1,4 @@
-# Part 1 – Document Indexing & Retrieval
+# Part 1: Document Indexing & Retrieval
 
 A Python CLI that takes a **PDF or DOCX** file, extracts clean text, splits it into chunks with one of **three strategies**, embeds each chunk with Google's **`gemini-embedding-001`**, stores everything in **PostgreSQL + pgvector**, and answers **semantic search** queries by cosine similarity.
 
@@ -15,10 +15,13 @@ PDF / DOCX ──► extract & clean ──► chunk (fixed | sentence | paragra
 - [Usage](#usage)
 - [Sample output](#sample-output)
 - [Error handling](#error-handling)
+- [Security](#security)
 - [Chunking strategies](#chunking-strategies)
+- [Tuning and relevance](#tuning-and-relevance)
 - [Database schema](#database-schema)
 - [Project structure](#project-structure)
 - [Tests](#tests)
+- [Troubleshooting](#troubleshooting)
 - [Design decisions](#design-decisions)
 
 ## Requirements
@@ -70,8 +73,8 @@ python index_documents.py --file ./sample_docs/support_kb.pdf --strategy fixed -
 |--------|-------------|
 | `--file` | Path to a `.pdf` or `.docx` file (required) |
 | `--strategy` | `fixed`, `sentence` or `paragraph` (required) |
-| `--chunk-size` | Max characters per chunk, all strategies (default `1000`) |
-| `--overlap` | Characters shared by consecutive chunks, `fixed` only (default `200`) |
+| `--chunk-size` | Max characters per chunk, all strategies, 50 to 4000 (default `1000`) |
+| `--overlap` | Characters shared by consecutive chunks, `fixed` only, at most half of `--chunk-size` (default: 20% of `--chunk-size`, i.e. `200`) |
 | `--dry-run` | Extract and chunk only, then preview the chunks. No API key or database needed |
 | `--force` | Re-index even if the file and parameters are unchanged |
 | `--verbose` | Debug logs and full tracebacks |
@@ -91,7 +94,7 @@ python search.py --query "Business plan annual price" --file billing_policy.docx
 | `--top-k` | Number of results (default `5`) |
 | `--strategy` | Only search chunks created with this strategy |
 | `--file` | Only search chunks from this file name |
-| `--min-score` | Hide results with cosine similarity below this value (0–1) |
+| `--min-score` | Hide results with cosine similarity below this value (0 to 1) |
 | `--full` | Print the full chunk text instead of a snippet |
 
 > Tip: when the same file is indexed with several strategies, results include similar text from each strategy. Use `--strategy` to compare them or to search just one.
@@ -147,11 +150,10 @@ Top 3 results for "login issue"
     confirm that the customer is using the email address registered on the account, and that Caps Lock
     is off. Passwords are case-sensitive.
 
-#2  score=0.6916  support_kb.pdf  [sentence, chunk 0]
-    Acme Cloud - Customer Support Knowledge Base About this guide This knowledge base helps support
-    agents resolve the most common customer requests quickly and consistently. Each section describes
-    the symptoms, the likely causes and the recommended resolution steps. Escalate to the engineering
-    team ...
+#2  score=0.6971  support_kb.pdf  [sentence, chunk 1]
+    Login issues Customers who cannot log in usually see the message "Invalid email or password". First
+    confirm that the customer is using the email address registered on the account, and that Caps Lock
+    is off. Passwords are case-sensitive. If the credentials are correct but login still fails, ask ...
 
 #3  score=0.6804  support_kb.pdf  [fixed, chunk 0]
     Acme Cloud - Customer Support Knowledge Base About this guide This knowledge base helps support
@@ -203,10 +205,10 @@ $ docker exec support_pgvector psql -U app_user -d support_db -c "SELECT filenam
 ---------------------+----------------+--------+-----------------------------
  billing_policy.docx | fixed          |      2 | chunk_size=1000,overlap=200
  billing_policy.docx | paragraph      |      6 | max_chunk_size=1000
- billing_policy.docx | sentence       |      2 | max_chunk_size=1000
+ billing_policy.docx | sentence       |      4 | max_chunk_size=1000
  support_kb.pdf      | fixed          |      4 | chunk_size=1000,overlap=200
  support_kb.pdf      | paragraph      |     11 | max_chunk_size=1000
- support_kb.pdf      | sentence       |      4 | max_chunk_size=1000
+ support_kb.pdf      | sentence       |      7 | max_chunk_size=1000
 
  id |    filename    | split_strategy | chunk_index |                         chunk_text                         | dims |     created_at
 ----+----------------+----------------+-------------+------------------------------------------------------------+------+---------------------
@@ -227,28 +229,58 @@ Every expected failure prints a one-line message (no traceback unless `--verbose
 | Fake file (e.g. text renamed to `.pdf`) | `Error: fake.pdf has a .pdf extension but is not a valid PDF file.` | 4 |
 | Corrupt / password-protected file | `Error: locked.pdf is password-protected and cannot be read.` | 4 |
 | Document with no text | `Error: No extractable text found in empty.pdf. It may be a scanned/image-only PDF (OCR is not supported).` | 5 |
-| Embedding failure | `Error: Embedding failed: the Gemini API rejected the API key. Check GEMINI_API_KEY in your .env file.` | 6 |
+| Embedding failure (bad key) | `Error: Embedding failed: the Gemini API rejected the API key. Check GEMINI_API_KEY in your .env file.` | 6 |
+| Embedding failure (daily quota used up) | `Error: Embedding failed: the Gemini API quota for this key is used up (the free tier allows 1,000 embeddings per day). It resets in about 13.7 hours. Try again later, or enable billing for the key.` | 6 |
 | Database connection failure | `Error: Could not connect to PostgreSQL: connection timeout expired. Is the database running (docker compose up -d) and is POSTGRES_URL correct?` | 7 |
 | Empty search results (nothing indexed) | `No indexed chunks found for file 'unknown.pdf'. Index a document first, e.g.: python index_documents.py ...` | 1 |
 | Empty search results (below threshold) | `No results for "quantum chromodynamics lecture notes" with similarity >= 0.8. Try a broader query or a lower --min-score.` | 1 |
 | Missing environment variable | `Error: Environment variable GEMINI_API_KEY is not set. Copy .env.example to .env in the part1-rag folder and fill it in.` | 2 |
-| Invalid arguments | `Error: --overlap must be smaller than --chunk-size.` | 2 |
+| Invalid arguments | `Error: --overlap must be at most half of --chunk-size.` / `Error: --chunk-size must be at most 4000 characters (larger chunks can exceed the embedding model's input limit).` | 2 |
 
 Additional safeguards:
-- **Transient API errors** (HTTP 429/5xx, network) are retried with exponential backoff (up to 4 retries). Auth errors are not retried.
+- **Transient API errors** (HTTP 429/5xx, network) are retried up to 5 times. The wait follows Google's own `retryDelay` hint when the error includes one, otherwise exponential backoff (2, 4, 8, 16, 30 s). Large documents show progress (`100/276 chunks embedded`) and a message while waiting.
+- **Errors that waiting cannot fix are not retried:** a rejected API key, or a quota that resets in hours (the free tier's daily limit). The tool stops at once and says why.
 - **Atomic writes:** if embedding fails mid-run, the previously stored chunks for that file stay intact (verified: 11 rows before and after a failed run).
 - **Fail fast:** the DB connection is checked *before* any API call, so a DB problem never wastes API quota.
 - **No secret leakage:** DB errors are scrubbed of the connection URL and password, and API errors of the key. Covered by tests.
+
+## Security
+
+| Concern | How it is handled |
+|---------|-------------------|
+| Secrets in code | None. `GEMINI_API_KEY` and `POSTGRES_URL` are read from `.env` (gitignored). `.env.example` contains placeholders only. |
+| Secrets in output | Never printed. The settings object hides its values, DB errors are scrubbed of the connection URL and password, and API errors are scrubbed of the key. Tests assert this. |
+| SQL injection | Every value is passed as a query parameter (psycopg), never formatted into the SQL string. |
+| Untrusted input files | File type is checked by extension and by content (magic bytes). Corrupt and password-protected files are rejected cleanly. Files are only read, never executed. |
+| Local paths | Only the file's basename is stored in the database, never a local path. |
+| Dependencies | Exact versions pinned in `requirements.txt`. |
+| Repository hygiene | Scanned for API-key patterns before committing, and `.env` confirmed untracked. |
 
 ## Chunking strategies
 
 | Strategy | How it splits | Best for |
 |----------|---------------|----------|
-| `fixed` | Character windows of `--chunk-size` with `--overlap` shared characters. Cuts snap to whitespace, so words are never split. | Uniform chunk sizes, unstructured text |
-| `sentence` | Rule-based sentence splitter (handles abbreviations like "e.g."/"Dr.", initials, decimals), then packs **whole sentences** up to `--chunk-size`. | Prose where meaning lives in complete sentences |
+| `fixed` | Character windows of `--chunk-size`. Each chunk shares about `--overlap` characters with the previous chunk and the same amount with the next one. Cuts snap to whitespace, so words are never split (the real overlap is therefore slightly below the nominal value). | Uniform chunk sizes, unstructured text |
+| `sentence` | Rule-based sentence splitter (handles abbreviations like "e.g."/"Dr.", initials, decimals, and scripts without capital letters such as Hebrew), then packs **whole sentences** up to `--chunk-size`. A heading starts a new chunk, so it stays with the text it introduces. | Prose where meaning lives in complete sentences |
 | `paragraph` | One chunk per paragraph. Short fragments such as headings are merged into the following paragraph, and oversized paragraphs are split on sentence boundaries. | Structured documents (manuals, policies, FAQs) |
 
 All strategies guarantee no chunk exceeds `--chunk-size`, so every chunk fits the embedding model's input limit. Use `--dry-run` to preview a strategy without spending API calls.
+
+## Tuning and relevance
+
+**Defaults.** `--chunk-size 1000` characters (about 250 tokens) with `--overlap 200` (20%). A chunk this size usually stays on one topic but still carries enough context to be understood alone. The overlap means a sentence cut at a chunk boundary appears whole in at least one of the two chunks. `--top-k 5` returns a few alternatives without flooding the output. All three are command-line options.
+
+**Questions the documents cannot answer.** Vector search always returns the *nearest* chunks, even when none of them is relevant. To see how the scores behave, I ran 12 queries against the sample documents (paragraph strategy, top result only):
+
+| Query type | Examples | Top score |
+|------------|----------|-----------|
+| Answered by the documents | "my account is locked", "how do I get a refund?", "dashboard is very slow" | 0.67 to 0.73 |
+| Related to the domain but not covered | "do you offer a mobile app for Android", "what is your office address" | 0.58 to 0.60 |
+| Completely unrelated | "what is the capital of France", "best pasta recipe" | 0.50 to 0.53 |
+
+On this corpus, `--min-score 0.62` keeps the top answer of every answerable query and returns "no results" for every query the documents do not cover. The right threshold depends on the model and the documents, so it is an option rather than a default. In a full RAG system, the final "I don't know" decision belongs to the answer-generation step, which receives these scores.
+
+**How to tune properly.** Build a set of real user questions, each labeled with the passage that answers it. Index the corpus with different strategies, chunk sizes and overlaps, and compare recall@k and MRR (how often, and how high, the right passage appears). This was not done here: the sample documents produce only 2 to 11 chunks each, too few for the numbers to mean anything.
 
 ## Database schema
 
@@ -272,7 +304,7 @@ CREATE INDEX IF NOT EXISTS document_chunks_embedding_hnsw
     ON document_chunks USING hnsw (embedding vector_cosine_ops);
 ```
 
-Search query (cosine similarity = 1 − cosine distance):
+Search query (cosine similarity = 1 - cosine distance):
 ```sql
 SELECT id, filename, split_strategy, chunk_index, chunk_text,
        1 - (embedding <=> :query_vector) AS similarity, created_at
@@ -314,9 +346,30 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-60 tests cover the chunkers (boundaries, overlap, abbreviations, oversized input), text cleaning, PDF/DOCX extraction (including tables, fake/corrupt/empty files), the embedding client (batching, task types, retry on 429, no retry and no key leak on auth errors), the indexing/search pipeline (idempotency, replacement, filters, empty results) and CLI exit codes.
+82 tests cover the chunkers (boundaries, overlap, parameter limits, abbreviations, curly quotes, Hebrew and CJK text, heading placement, oversized input, plus a fuzz test that checks size, emptiness and lost-word invariants over 1,500 random documents), text cleaning (including invisible characters), table rendering by shape, PDF/DOCX extraction (fake/corrupt/empty files), the embedding client (batching, task types, retry on 429 using the server's wait hint, no retry on a daily quota, no retry and no key leak on auth errors), the indexing/search pipeline (idempotency, replacement, filters, empty results) and CLI exit codes.
 
 They run **offline**: a deterministic fake embedder and an in-memory store replace Gemini and PostgreSQL. One integration test runs a real insert/search/replace round trip against PostgreSQL when `POSTGRES_URL` is reachable, and is skipped otherwise.
+
+### Manual end-to-end checks
+
+Beyond the automated tests, everything in this README was run against the real Gemini API and the Docker database:
+
+- Both sample files indexed with all three strategies (34 chunks, all 1536-dimensional)
+- Searches with and without shared keywords, with `--strategy`, `--file` and `--min-score` filters
+- Re-indexing: unchanged file skipped with no API call, new parameters replace old rows, `--force` re-indexes
+- Every case in the [error table](#error-handling), including an invalid API key and an unreachable database
+- A failed run (invalid API key) leaves the previously stored chunks intact
+- A 65,000-character document (184 to 416 chunks) indexed on the free tier: the tool waited out the rate limits by itself, and a used-up daily quota stopped it immediately with a clear message. Full logs and how to reproduce: [`experiments/`](experiments/README.md)
+
+## Troubleshooting
+
+| Problem | Fix |
+|---------|-----|
+| `docker compose up` fails with "port is already allocated" | Another PostgreSQL is using port 5432. Create a `.env` next to `docker-compose.yml` with `POSTGRES_PORT=5433`, restart, and change the port in `POSTGRES_URL` to `5433`. |
+| Windows: `Activate.ps1 cannot be loaded because running scripts is disabled` | Run `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned` in that terminal, then activate again. |
+| "Environment variable ... is not set" although `.env` exists | The file must be named exactly `.env` and sit in `part1-rag/`. On Windows, check that it was not saved as `.env.txt`. |
+| Indexing pauses with "rate limit ... waiting Ns" | Normal on the Gemini free tier (roughly 100 embeddings per minute). The tool waits and continues by itself. |
+| "quota for this key is used up" | The free tier allows 1,000 embeddings per day. Wait for the reset or enable billing. Use `--dry-run` to experiment with chunking without spending quota. |
 
 ## Design decisions
 
