@@ -1,0 +1,28 @@
+# Shared PostgreSQL + pgvector instance for both parts of the assignment.
+#
+# Every setting has a local-development default, so `docker compose up -d`
+# works without any extra file. To override, copy .env.example to .env
+# (in this folder) and change the values.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: support_pgvector
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-app_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app_password}
+      POSTGRES_DB: ${POSTGRES_DB:-support_db}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Runs once, on first start with an empty volume (alphabetical order).
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
