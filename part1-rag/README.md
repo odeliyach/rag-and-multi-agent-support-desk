@@ -280,7 +280,20 @@ All strategies guarantee no chunk exceeds `--chunk-size`, so every chunk fits th
 
 On this corpus, `--min-score 0.62` keeps the top answer of every answerable query and returns "no results" for every query the documents do not cover. The right threshold depends on the model and the documents, so it is an option rather than a default. In a full RAG system, the final "I don't know" decision belongs to the answer-generation step, which receives these scores.
 
-**How to tune properly.** Build a set of real user questions, each labeled with the passage that answers it. Index the corpus with different strategies, chunk sizes and overlaps, and compare recall@k and MRR (how often, and how high, the right passage appears). This was not done here: the sample documents produce only 2 to 11 chunks each, too few for the numbers to mean anything.
+**How to tune properly.** Build a set of real user questions, each labeled with the passage that answers it. Index the corpus with different strategies, chunk sizes and overlaps, and compare recall@k and MRR (how often, and how high, the right passage appears). A small version of this was run: 14 labeled questions over the two sample documents, 8 configurations ([`experiments/evaluate_chunking.py`](experiments/evaluate_chunking.py), full output in [`experiments/results/chunking_eval.md`](experiments/results/chunking_eval.md)):
+
+| Configuration    | Chunks | Avg length | hit@1 | hit@3 | MRR  |
+|------------------|--------|------------|-------|-------|------|
+| fixed 300        |     19 |        290 |   79% |  100% | 0.89 |
+| fixed 500        |     12 |        459 |   86% |  100% | 0.92 |
+| fixed 1000       |      6 |        890 |   93% |  100% | 0.96 |
+| sentence 300     |     24 |        187 |  100% |  100% | 1.00 |
+| sentence 500     |     13 |        347 |  100% |  100% | 1.00 |
+| sentence 1000    |     11 |        410 |  100% |  100% | 1.00 |
+| paragraph 500    |     17 |        265 |  100% |  100% | 1.00 |
+| paragraph 1000   |     17 |        265 |  100% |  100% | 1.00 |
+
+Every sentence and paragraph configuration put the right passage first for all 14 questions (MRR 1.00). Fixed-size chunking was the only strategy that missed, and it improved with larger chunks (hit@1 from 79% at 300 to 93% at 1000), since bigger chunks are less likely to cut an answer in half. With 14 questions over 2 small documents this is a sanity check, not a benchmark: it shows that the structure-aware strategies work on this corpus, but it cannot separate them.
 
 ## Database schema
 
