@@ -345,6 +345,7 @@ part1-rag/
 ├── tests/                  # pytest suite (offline fakes + real-DB integration test)
 ├── sample_docs/            # sample PDF/DOCX + error-case files
 ├── scripts/make_sample_docs.py
+├── experiments/            # chunking evaluation and rate-limit test, with results
 ├── requirements.txt
 ├── requirements-dev.txt
 └── .env.example
