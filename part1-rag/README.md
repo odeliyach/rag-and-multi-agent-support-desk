@@ -25,7 +25,7 @@ PDF / DOCX ──► extract & clean ──► chunk (fixed | sentence | paragra
 - [Design decisions](#design-decisions)
 
 ## Requirements
-- Python 3.10+ (developed and tested on 3.12)
+- Python 3.11+ (developed and tested on 3.12; `google-genai` 3.x needs 3.11 or newer)
 - Docker (for the PostgreSQL + pgvector database), or any PostgreSQL server with the `vector` extension available
 - A Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey)
 
